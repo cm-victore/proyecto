@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Humedad - MQTT con Gráfico y Hora</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: linear-gradient(to bottom, #effdff, #81eefd);
+      margin: 0;
+      padding: 0;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      flex-direction: column;
+      gap: 20px;
+    }
+    head {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .container {
+      max-width: 90%;
+      width: 350px;
+    }
+    .card {
+      background: white;
+      padding: 40px;
+      border-radius: 16px;
+      box-shadow: 0 8px 30px rgba(0,0,0,0.12);
+      text-align: center;
+      transition: all 0.3s ease;
+    }
+    h1 {
+      color: #00796b;
+      margin-top: 0;
+    }
+    .humedad {
+      font-size: 4.5em;
+      font-weight: bold;
+      color: #0097a7;
+      margin: 20px 0;
+      transition: color 0.5s ease;
+    }
+    .unidad {
+      font-size: 1.2em;
+      color: #555;
+    }
+    .estado {
+      font-size: 0.95em;
+      color: #888;
+      margin-top: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .estado-indicador {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #888;
+      display: inline-block;
+    }
+    .conectado .estado-indicador {
+      background: #2e7d32;
+    }
+    .error .estado-indicador {
+      background: #d32f2f;
+    }
+    .stats {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 20px;
+      padding: 15px;
+      background: #f5f5f5;
+      border-radius: 8px;
+      font-size: 0.9em;
+    }
+    .stat-item {
+      text-align: center;
+    }
+    .stat-value {
+      font-weight: bold;
+      font-size: 1.2em;
+    }
+    .grafico-card {
+      background: white;
+      padding: 20px;
+      border-radius: 16px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.1);
+      width: 100%;
+      max-width: 800px;
+    }
+    canvas {
+      background: #fff;
+      border-radius: 8px;
+      padding: 8px;
+      width: 100% !important;
+    }
+.titulo-maria {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      margin: 20px 0 30px;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+
+    .titulo-maria img {
+      width: 100px;
+      height: 100px;
+      border-radius: 10px;
+      box-shadow: 0 4px 8px rgba(0,0,0,0.15);
+    }
+
+    .titulo-maria h3 {
+      font-size: 2.1em;
+      font-weight: 700;
+      color: #00695c; /* Verde oscuro elegante */
+      margin: 0;
+      text-shadow: 1px 1px 2px rgba(0,0,0,0.1);
+    }
+  </style>
+</head>
+<body>
+<!-- Título mejorado con imagen de María Auxiliadora -->
+  <div class="titulo-maria">
+    <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQSJP9bkP1CEpw-cJukY7bQLtJQCsuqn8VvfA&s"
+         alt="María Auxiliadora" 
+         loading="lazy">
+    <h3>Unidad Educativa María Auxiliadora de Manta</h3>
+  </div>
+  <div class="container">
+    <div class="card">
+      <h1>Humedad Ambiente</h1>
+      <div class="humedad" id="valor">--</div>
+      <div class="unidad">%</div>
+      <div class="estado" id="estado">
+        <span class="estado-indicador" id="indicador"></span>
+        Última actualización: --
+      </div>
+      <div class="stats">
+        <div class="stat-item">
+          <div>Min</div>
+          <div class="stat-value" id="min">--</div>
+        </div>
+        <div class="stat-item">
+          <div>Prom</div>
+          <div class="stat-value" id="prom">--</div>
+        </div>
+        <div class="stat-item">
+          <div>Max</div>
+          <div class="stat-value" id="max">--</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grafico-card">
+    <h2>Historico (últimos 12 datos)</h2>
+    <div id="chartWrap"><canvas id="tempChart"></canvas></div>
+  </div>
+
+  <!-- Librerías externas (sin espacios al final) -->
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+  <script>
+    // === Configuración ===
+    const BROKER_URL = 'ws://broker.emqx.io:8083/mqtt';
+    const TOPIC = 'Humedad';
+    const MAX_PUNTOS = 12;
+
+    // === Estado ===
+    let historico = [];
+    let tiempos = [];
+    let ultimaHumedad = null;
+    let notificacionPermitida = false;
+    let ultimaActualizacion = null;
+
+    // === Elementos DOM ===
+    const valorEl = document.getElementById('valor');
+    const estadoEl = document.getElementById('estado');
+    const indicadorEl = document.getElementById('indicador');
+    const minEl = document.getElementById('min');
+    const promEl = document.getElementById('prom');
+    const maxEl = document.getElementById('max');
+
+    // === Formatear hora ===
+    function formatearHora(fecha) {
+      return fecha.toLocaleTimeString('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+    }
+
+    // === Gráfico (estilo del segundo código, pero claro) ===
+    const ctx = document.getElementById('tempChart').getContext('2d');
+    const gradient = ctx.createLinearGradient(0, 0, 0, 240);
+    gradient.addColorStop(0, 'rgba(0, 151, 167, 0.35)');
+    gradient.addColorStop(1, 'rgba(0, 151, 167, 0.03)');
+
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Humedad (%)',
+          data: [],
+          fill: true,
+          backgroundColor: gradient,
+          borderColor: 'rgba(0, 151, 167, 0.95)',
+          tension: 0.35,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          borderWidth: 2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: {
+            display: true,
+            grid: { display: false },
+            ticks: {
+              maxRotation: 45,
+              minRotation: 45
+            }
+          },
+          y: {
+            beginAtZero: true,
+            min: 0,
+            max: 100,
+            grid: { color: '#e0e0e0' },
+            ticks: {
+              color: '#555',
+              stepSize: 25,
+              callback: function(value) {
+                return value + ' %';
+              }
+            }
+          }
+        },
+        plugins: {
+          legend: { display: false }
+        },
+        animation: { duration: 0 }
+      }
+    });
+
+    // === Sonido y notificaciones ===
+    const audioAlerta = new Audio();
+    audioAlerta.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AQACABAAZGF0YQQAAAA=';
+
+    if (typeof Notification !== 'undefined' && Notification.permission !== 'denied') {
+      Notification.requestPermission().then(function(permission) {
+        if (permission === 'granted') notificacionPermitida = true;
+      });
+    }
+
+    function mostrarNotificacion(titulo, cuerpo) {
+      if (notificacionPermitida) {
+        new Notification(titulo, { body: cuerpo });
+      }
+    }
+
+    // === Actualizar gráfico y estadísticas ===
+    function actualizarGraficoYEstadisticas() {
+      // Actualizar gráfico
+      chart.data.labels = tiempos.map(formatearHora);
+      chart.data.datasets[0].data = [...historico];
+      chart.update('none');
+
+      // Actualizar estadísticas
+      if (historico.length > 0) {
+        const min = Math.min.apply(null, historico);
+        const max = Math.max.apply(null, historico);
+        const prom = historico.reduce(function(a, b) { return a + b; }, 0) / historico.length;
+
+        minEl.textContent = min.toFixed(1);
+        maxEl.textContent = max.toFixed(1);
+        promEl.textContent = prom.toFixed(1);
+      }
+    }
+
+    // === Conexión MQTT ===
+    const client = mqtt.connect(BROKER_URL, {
+      clientId: 'webclient-' + Math.random().toString(16).substr(2, 8)
+    });
+
+    client.on('connect', function() {
+      estadoEl.textContent = 'Conectado';
+      estadoEl.className = 'estado conectado';
+      indicadorEl.style.backgroundColor = '#2e7d32';
+      client.subscribe(TOPIC);
+    });
+
+    client.on('message', function(topic, payload) {
+      if (topic === TOPIC) {
+        let mensaje = payload.toString().trim();
+        let humedad = parseFloat(mensaje);
+
+        if (isNaN(humedad)) {
+          const match = mensaje.match(/[\d.]+/);
+          humedad = match ? parseFloat(match[0]) : NaN;
+        }
+
+        if (!isNaN(humedad) && humedad >= 0 && humedad <= 100) {
+          const ahora = new Date();
+          ultimaActualizacion = ahora;
+
+          valorEl.textContent = humedad.toFixed(1);
+
+          if (humedad < 30) {
+            valorEl.style.color = '#1976d2';
+          } else if (humedad > 70) {
+            valorEl.style.color = '#d32f2f';
+          } else {
+            valorEl.style.color = '#0097a7';
+          }
+
+          estadoEl.textContent = 'Última actualización: ' + formatearHora(ahora);
+          estadoEl.className = 'estado conectado';
+          indicadorEl.style.backgroundColor = '#2e7d32';
+
+          // Añadir al historial
+          historico.push(humedad);
+          tiempos.push(ahora);
+
+          if (historico.length > MAX_PUNTOS) {
+            historico.shift();
+            tiempos.shift();
+          }
+
+          // Alerta si cambio brusco
+          if (ultimaHumedad !== null && Math.abs(humedad - ultimaHumedad) > 10) {
+            try { audioAlerta.play(); } catch (e) {}
+            mostrarNotificacion(
+              'Cambio brusco de humedad',
+              'De ' + ultimaHumedad.toFixed(1) + '% a ' + humedad.toFixed(1) + '%'
+            );
+          }
+
+          ultimaHumedad = humedad;
+
+          // Actualizar todo
+          actualizarGraficoYEstadisticas();
+        } else {
+          valorEl.textContent = '--';
+          estadoEl.textContent = 'Dato inválido';
+          estadoEl.className = 'estado error';
+          indicadorEl.style.backgroundColor = '#d32f2f';
+        }
+      }
+    });
+
+    client.on('error', function(err) {
+      estadoEl.textContent = 'Error: ' + err.message;
+      estadoEl.className = 'estado error';
+      indicadorEl.style.backgroundColor = '#d32f2f';
+    });
+
+    client.on('close', function() {
+      if (!estadoEl.textContent.startsWith('Error')) {
+        estadoEl.textContent = 'Desconectado';
+        estadoEl.className = 'estado error';
+        indicadorEl.style.backgroundColor = '#d32f2f';
+      }
+    });
+
+    // === Actualizar cada 10 segundos (por si acaso) ===
+    setInterval(function() {
+      if (ultimaActualizacion) {
+        estadoEl.textContent = 'Última actualización: ' + formatearHora(ultimaActualizacion);
+        actualizarGraficoYEstadisticas();
+      }
+    }, 10000);
+  </script>
+</body>
+</html>
